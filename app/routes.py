@@ -68,12 +68,19 @@ def predict_endpoint():
     queries = data['queries']
     prompt = data['prompt']
 
+    print(f"\n=== /api/convert REQUEST ===")
+    print(f"Queries (môn học): {queries}")
+    print(f"Prompt (yêu cầu): {prompt}")
+    
     result = model_instance.predict(prompt)
-    print(result["result"])
+    
+    print(f"\n=== PARSED RESULT ===")
+    print(f"Parsed JSON: {result['result']}")
+    print(f"========================\n")
 
     # forward to server nsga2
     # server_nsga2_url = 'http://20.106.16.223:8001/api/schedule'
-    server_nsga2_url = 'http://localhost:5001/api/schedule'
+    server_nsga2_url = 'http://nsgaii-service:8001/api/schedule'
     try:
         response_from_server_nsga2 = requests.post(
             server_nsga2_url, 

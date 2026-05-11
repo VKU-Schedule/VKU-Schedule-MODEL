@@ -158,3 +158,13 @@ logs/
 temp/
 tmp/
 
+# Python cache
+__pycache__/
+*.pyc
+
+# IDE
+.idea/
+
+# Environment
+venv/
+.env
