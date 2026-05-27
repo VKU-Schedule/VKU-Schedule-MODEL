@@ -19,11 +19,13 @@ WORKDIR /app
 COPY requirements.txt .
 
 # Bước 1: Cài torch CPU-only riêng (file lớn, tách layer để Docker cache)
+# Yêu cầu >= 2.6 để tránh lỗ hổng bảo mật CVE-2025-32434 trong torch.load()
+# Dùng --extra-index-url để pip fallback về PyPI cho các dependency phụ (typing-extensions, etc.)
 RUN pip install --no-cache-dir \
     --timeout 300 \
     --retries 5 \
-    --index-url https://download.pytorch.org/whl/cpu \
-    torch
+    --extra-index-url https://download.pytorch.org/whl/cpu \
+    "torch>=2.6.0"
 
 # Bước 2: Cài các dependencies còn lại
 RUN pip install --no-cache-dir \

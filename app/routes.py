@@ -80,7 +80,7 @@ def predict_endpoint():
 
     # forward to server nsga2
     # server_nsga2_url = 'http://20.106.16.223:8001/api/schedule'
-    server_nsga2_url = 'http://nsgaii-service:8001/api/schedule'
+    server_nsga2_url = 'http://nsga-ii-service:8001/api/schedule'
     try:
         response_from_server_nsga2 = requests.post(
             server_nsga2_url, 
