@@ -4,6 +4,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_DEFAULT_TIMEOUT=300 \
+    PIP_RETRIES=5 \
+    HF_HOME=/app/.cache/huggingface \
+    TRANSFORMERS_CACHE=/app/.cache/huggingface \
     MODEL_PATH=conanWinner/model_scheduler \
     PORT=5000 \
     HOST=0.0.0.0 \
@@ -12,18 +16,21 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 WORKDIR /app
 
-# Copy requirements riêng để tối ưu cache layer
 COPY requirements.txt .
 
-# Cài đặt dependencies và cleanup
-# Sử dụng torch CPU-only để giảm dung lượng (~500MB thay vì ~2GB+ với CUDA)
-# Cài torch trước, sau đó cài các packages khác (tránh xung đột version)
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch torchvision && \
-    pip install --no-cache-dir -r requirements.txt && \
-    rm -rf /root/.cache/pip /root/.cache/huggingface /tmp/pip-*
+# Bước 1: Cài torch CPU-only riêng (file lớn, tách layer để Docker cache)
+RUN pip install --no-cache-dir \
+    --timeout 300 \
+    --retries 5 \
+    --index-url https://download.pytorch.org/whl/cpu \
+    torch
 
-# Copy app code
+# Bước 2: Cài các dependencies còn lại
+RUN pip install --no-cache-dir \
+    --timeout 120 \
+    --retries 3 \
+    -r requirements.txt
+
 COPY . .
 
 EXPOSE 5000
