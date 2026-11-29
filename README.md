@@ -1,102 +1,76 @@
-# VKU Schedule Model Server
+# Text Processing Service
 
-Server API sử dụng AI model (T5) để chuyển đổi yêu cầu lịch học từ ngôn ngữ tự nhiên sang các ràng buộc JSON, sau đó tích hợp với server NSGA-II để tạo lịch học tối ưu.
+Service điều phối "cụm xếp lịch" của VKU SmartScheduler. Nhận yêu cầu tiếng Việt của sinh viên cùng danh sách môn, rồi:
 
-## Tính năng
+| Bước | Việc | Service |
+|---|---|---|
+| 0 | Kiểm tra prompt (xúc phạm, lạc đề, prompt injection). Bị chặn → 422 | Guardrail `POST /api/validate` |
+| 2–3 | Prompt → JSON v2 bằng model của `VKU-Schedule-TRAIN-MODEL` (mặc định Qwen3-0.6B) | trong service này |
+| 4–5 | Mỗi `review.phrase` → `aspect` + `sentiment`; lấy `review_stats` theo môn | SA `POST /predict`, Review `GET /internal/reviews/lecturer-stats` |
+| 6 | Xếp lịch, trả 5 lịch đa dạng | Scheduling Service `POST /api/v2/schedule` / `reschedule` (CP-SAT) |
 
-- 🤖 Sử dụng T5 model (`conanWinner/model_scheduler`) để xử lý prompt tiếng Việt
-- 🔄 Convert yêu cầu lịch học từ ngôn ngữ tự nhiên thành JSON constraints
-- 📅 Tích hợp với server NSGA-II để tạo lịch học tối ưu
-- 📚 API documentation với Swagger UI
-- 🐳 Hỗ trợ Docker containerization
+Guardrail, SA hoặc Review không phản hồi thì vẫn xếp lịch và thêm `warnings`. Scheduling Service lỗi thì trả 502.
 
-## Cài đặt
+## API
 
-### Yêu cầu
+- `POST /api/scheduling/schedule` — body `{courses: [{name, sub_topic?}], prompt}`.
+- `POST /api/scheduling/reschedule` — body `{courses, pinned: [{course, class_index}], prompt, preferences?}`.
+  - `courses` là **tất cả** môn của lịch.
+  - `pinned` là các lớp đăng ký thành công; `course` = `"tên @ sub_topic"` khi môn có sub_topic.
+  - Có `preferences` (parsed_prompt đã lưu, v2 hoặc v1 cũ) thì bỏ qua Guardrail và model.
+- `POST /api/scheduling/parse` — body `{prompt}` → `{ok, doc, warnings, pipeline}`. Chỉ để debug; API Gateway không mở route này.
+- `GET /health`, Swagger tại `/api-docs`.
 
-- Python 3.10+
-- pip hoặc uv
+Response của schedule / reschedule là response v2 của Scheduling Service (`schedules[].classes`, `penalty`, `constraints`, `unsupported`, `warnings`, `infeasible`, `meta`; xem `VKU-Schedule-SERVER-NSGA2/docs/specs/json_v2/design.md` mục 10), cộng thêm `prompt`, `parsed_prompt` (JSON v2 đã điền review) và `pipeline` (kết quả từng bước, thời gian).
 
-### Cài đặt dependencies
+Lỗi:
+
+| Mã | Khi nào | Body |
+|---|---|---|
+| 400 | request sai | `{error}` |
+| 422 | Guardrail chặn | `{error: "prompt_blocked", message, suggestion, issues}` |
+| 422 | Model không hiểu | `{error: "parse_failed", message, steps}` |
+| 502 | không gọi được Scheduling Service | `{error, details}` |
+| 503 | model chưa nạp xong | `{error: "model_not_loaded"}` |
+
+## Model
+
+- `app/llm/parser.py` dùng đúng cách sinh lúc train (chat template + `SYSTEM_PROMPT`, greedy cho Qwen; beam 4 cho ViT5).
+- `app/llm/postprocess.py` và `app/llm/schema.json` chép từ `VKU-Schedule-TRAIN-MODEL@af658e3` (`scripts/postprocess.py`, `kaggle_dataset/schema.json`). Khi repo train đổi hai file đó thì chép lại.
+- Đổi model bằng `MODEL_ID`, ví dụ `conanWinner/vku-schedule-vit5-base` (public). Qwen3.5 cần transformers 5 nên chưa hỗ trợ.
+- Repo Qwen trên Hugging Face đang private, nên cần `HF_TOKEN`.
+- Chạy trên CPU (fp32) mất vài giây đến vài chục giây mỗi câu. Lần chạy đầu tải khoảng 1,2 GB.
+
+## Cấu hình (biến môi trường)
+
+| Biến | Mặc định |
+|---|---|
+| `MODEL_ID` | `conanWinner/vku-schedule-qwen3-0.6b` |
+| `HF_TOKEN` | — |
+| `DEVICE` | `cuda` nếu có, không thì `cpu` |
+| `MAX_NEW_TOKENS` | 640 (Qwen) / 800 (ViT5) |
+| `GUARDRAILS_URL` | `http://guardrails:8002` |
+| `SA_MODEL_URL` | `http://vku-sa-model:5001` |
+| `REVIEW_SERVICE_URL` | `http://review-service:8083` |
+| `SCHEDULER_URL` | `http://nsga-ii-service:8001` |
+| `SCHEDULER_ALGORITHM` | `cpsat` |
+| `SCHEDULE_K` | 5 |
+| `SCHEDULER_TIME_LIMIT` | 10 (giây) |
+| `PORT` | 5000 |
+
+## Chạy
 
 ```bash
+pip install --extra-index-url https://download.pytorch.org/whl/cpu torch==2.6.0
 pip install -r requirements.txt
+HF_TOKEN=... python main.py
 ```
 
-## Sử dụng
-
-### Chạy server
+Test (không cần torch hay model; Guardrail, SA, Review, Scheduler đều được giả lập):
 
 ```bash
-python main.py
+uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt
+.venv/bin/python -m pytest
 ```
 
-Server sẽ chạy tại `http://localhost:5000`
-
-### Sử dụng Docker
-
-```bash
-docker build -t vku-schedule-model .
-docker run -p 5000:5000 vku-schedule-model
-```
-
-## API Endpoints
-
-### POST `/api/convert`
-
-Convert prompt và tạo lịch học
-
-**Request:**
-```json
-{
-  "queries": [
-    "Phân tích dữ liệu",
-    "Cơ sở dữ liệu"
-  ],
-  "prompt": "Tôi chỉ học nếu lớp bắt đầu sau 10 giờ sáng. Tôi thích lịch học trải đều trong tuần"
-}
-```
-
-**Response:**
-```json
-{
-  "message": "Success",
-  "schedules": [
-    {
-      "schedule": [...],
-      "score": 0.95
-    }
-  ]
-}
-```
-
-### GET `/health`
-
-Kiểm tra trạng thái server và model
-
-### GET `/api-docs`
-
-Swagger UI documentation
-
-## Công nghệ sử dụng
-
-- **Flask**: Web framework
-- **Transformers (T5)**: AI model để xử lý ngôn ngữ tự nhiên
-- **Flasgger**: API documentation
-- **Docker**: Containerization
-
-## Môi trường
-
-Model server này hoạt động kết hợp với:
-- **NSGA-II Server**: Server tạo lịch học tối ưu (http://20.106.16.223:8001)
-
-## Cấu hình
-
-Có thể cấu hình qua environment variables:
-
-- `MODEL_PATH`: Đường dẫn model (mặc định: `conanWinner/model_scheduler`)
-- `HOST`: Host server (mặc định: `0.0.0.0`)
-- `PORT`: Port server (mặc định: `5000`)
-- `DEVICE`: Device để chạy model (`cuda` hoặc `cpu`)
-- `USE_FP16`: Sử dụng FP16 để tiết kiệm bộ nhớ (mặc định: `True` nếu có CUDA)
-
+`pyproject.toml` và `uv.lock` là bản cũ (ViT5 v1), không dùng nữa. Dùng `requirements.txt`.
