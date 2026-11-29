@@ -1,0 +1,7 @@
+# Test không cần torch / model: chỉ cần thư viện của app + pytest
+flask
+flask-cors
+flasgger==0.9.7.1
+jsonschema==4.25.1
+requests
+pytest
