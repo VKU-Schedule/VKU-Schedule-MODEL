@@ -1,20 +1,20 @@
-version: '3'
-
+# Chạy riêng service này. Trong hệ thống đầy đủ, dùng docker-compose.yml ở thư mục gốc.
 services:
-  vit5-service:
+  text-processing-service:
     build: .
-    container_name: vit5-service
+    container_name: text-processing-service
     ports:
       - "5000:5000"
-    networks:
-      - VKU_SmartScheduler-network
     environment:
-      - MODEL_PATH=conanWinner/model_scheduler
-      - PORT=5000
-      - HOST=0.0.0.0
-      - DEBUG=False
-      - USE_FP16=True
+      - MODEL_ID=${MODEL_ID:-conanWinner/vku-schedule-qwen3-0.6b}
+      - HF_TOKEN=${HF_TOKEN:-}
+      - GUARDRAILS_URL=${GUARDRAILS_URL:-http://host.docker.internal:8002}
+      - SA_MODEL_URL=${SA_MODEL_URL:-http://host.docker.internal:5001}
+      - REVIEW_SERVICE_URL=${REVIEW_SERVICE_URL:-http://host.docker.internal:8083}
+      - SCHEDULER_URL=${SCHEDULER_URL:-http://host.docker.internal:8001}
+      - SCHEDULER_ALGORITHM=cpsat
+    volumes:
+      - text-model-cache:/app/.cache/huggingface
     restart: unless-stopped
-networks:
-  VKU_SmartScheduler-network:
-    external: true
+volumes:
+  text-model-cache:

@@ -68,3 +68,6 @@ Dockerfile
 docker-compose.yml
 .dockerignore
 
+
+# schema JSON v2 dùng để kiểm output của model: phải có trong image
+!app/llm/schema.json
