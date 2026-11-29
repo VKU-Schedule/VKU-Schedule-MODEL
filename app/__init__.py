@@ -2,11 +2,17 @@ from flask import Flask
 from flask_cors import CORS
 from flasgger import Swagger
 
-def create_app():
-    app = Flask(__name__)
-    CORS(app)  # Cho phép cross-origin requests
+from app.clients import ServiceClients
+from app.config import Config
+from app.pipeline import SchedulingPipeline
 
-    # Cấu hình Swagger UI
+
+def create_app(parser=None, clients=None, config=Config):
+    """parser: ScheduleParser đã nạp (None khi test hoặc trước khi nạp model)."""
+    app = Flask(__name__)
+    app.json.ensure_ascii = False
+    CORS(app)  # chạy trực tiếp khi dev; trong compose FE đi qua API Gateway
+
     swagger_config = {
         "headers": [],
         "specs": [
@@ -21,22 +27,20 @@ def create_app():
         "swagger_ui": True,
         "specs_route": "/api-docs"
     }
-
     swagger_template = {
         "swagger": "2.0",
         "info": {
-            "title": "Model Server API",
-            "description": "API documentation for Model Server - Convert prompt và tạo lịch học",
-            "version": "1.0.0"
+            "title": "Text Processing Service",
+            "description": "Prompt tiếng Việt -> JSON v2 (Qwen3-0.6B) -> Guardrail, SA, Review -> Scheduling Service (CP-SAT)",
+            "version": "2.0.0"
         },
         "basePath": "/",
         "schemes": ["http", "https"]
     }
+    Swagger(app, config=swagger_config, template=swagger_template)
 
-    swagger = Swagger(app, config=swagger_config, template=swagger_template)
+    app.pipeline = SchedulingPipeline(parser, clients or ServiceClients(config), config)
 
-    # Import routes
     from app.routes import main_bp
     app.register_blueprint(main_bp)
-
     return app

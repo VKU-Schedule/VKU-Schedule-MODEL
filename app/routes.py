@@ -1,149 +1,170 @@
-from flask import Blueprint, request, jsonify, render_template
-from app.model import model_instance
-import requests
+from flask import Blueprint, current_app, jsonify, request
+
+from app.clients import SchedulerRejected, UpstreamError
+from app.pipeline import PipelineError
 
 main_bp = Blueprint('main', __name__)
 
-@main_bp.route('/api/convert', methods=['POST'])
-def predict_endpoint():
+_COURSES_SCHEMA = """
+            courses:
+              type: array
+              description: Các môn đã chọn; sub_topic tuỳ chọn
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  sub_topic:
+                    type: string
+              example:
+                - name: "Cơ sở dữ liệu"
+                - name: "Lập trình hướng đối tượng"
+                - name: "Kiến trúc máy tính"
+            prompt:
+              type: string
+              description: Yêu cầu bằng tiếng Việt
+              example: "Em muốn học buổi sáng, không học thứ 7, thích giảng viên dạy dễ hiểu"
+"""
+
+_RESPONSES = """
+    responses:
+      200:
+        description: "Response v2 của Scheduling Service (schedules, constraints, unsupported, warnings, infeasible, meta) + prompt, parsed_prompt, pipeline"
+      400:
+        description: Request sai
+      422:
+        description: "Guardrail chặn prompt (error = prompt_blocked) hoặc model không hiểu prompt (error = parse_failed)"
+      502:
+        description: Không gọi được Scheduling Service
+      503:
+        description: Model đang được nạp
+"""
+
+
+def _body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise PipelineError(400, {"error": "Body phải là JSON object"})
+    return data
+
+
+def _run(fn):
+    try:
+        return jsonify(fn()), 200
+    except PipelineError as exc:
+        return jsonify(exc.body), exc.status
+    except SchedulerRejected as exc:
+        return jsonify(exc.body), exc.status
+    except UpstreamError as exc:
+        current_app.logger.warning("upstream error: %s", exc)
+        return jsonify({"error": f"Lỗi khi gọi {exc.service}", "details": exc.message}), 502
+
+
+@main_bp.route('/api/scheduling/schedule', methods=['POST'])
+def schedule():
+    def run():
+        data = _body()
+        return current_app.pipeline.run(data.get("courses"), data.get("prompt"))
+    return _run(run)
+
+
+@main_bp.route('/api/scheduling/reschedule', methods=['POST'])
+def reschedule():
+    def run():
+        data = _body()
+        return current_app.pipeline.run(data.get("courses"), data.get("prompt"),
+                                        pinned=data.get("pinned") or [], preferences=data.get("preferences"))
+    return _run(run)
+
+
+@main_bp.route('/api/scheduling/parse', methods=['POST'])
+def parse():
     """
-    Convert prompt và tạo lịch học
+    Chỉ chuyển prompt -> JSON v2 (đã điền review từ SA), không xếp lịch. Dùng để debug, gateway không mở ra ngoài.
     ---
     tags:
-      - Convert
+      - Scheduling
     parameters:
       - in: body
         name: body
         required: true
         schema:
           type: object
-          required:
-            - queries
-            - prompt
+          required: [prompt]
           properties:
-            queries:
-              type: array
-              description: Danh sách các môn học (có thể kèm sub_topic với format "course_name @ sub_topic")
-              items:
-                type: string
-              example:
-                - "Phân tích dữ liệu @ Pandas, trực quan hóa với Matplotlib"
-                - "Cơ sở dữ liệu @ Cơ sở dữ liệu"
-                - "Xử lý dữ liệu"
             prompt:
               type: string
-              description: Yêu cầu về lịch học bằng ngôn ngữ tự nhiên (sẽ được model xử lý và convert thành ràng buộc)
-              example: "Tôi chỉ học nếu lớp bắt đầu sau 10 giờ sáng. Tôi thích lịch học trải đều trong tuần"
+              example: "Em không học thứ 7, thích giảng viên nhiệt tình"
     responses:
       200:
-        description: Danh sách các lịch học được tạo
+        description: "{ok, doc, warnings, pipeline}"
+      422:
+        description: Model không hiểu prompt
+    """
+    def run():
+        return current_app.pipeline.parse_only(_body().get("prompt"))
+    return _run(run)
+
+
+schedule.__doc__ = """
+    Xếp lịch mới: Guardrail -> model -> SA / review_stats -> Scheduling Service (CP-SAT)
+    ---
+    tags:
+      - Scheduling
+    parameters:
+      - in: body
+        name: body
+        required: true
         schema:
           type: object
-          properties:
-            message:
-              type: string
-            schedules:
+          required: [courses, prompt]
+          properties:""" + _COURSES_SCHEMA + _RESPONSES
+
+reschedule.__doc__ = """
+    Xếp lại lịch: môn trong 'pinned' giữ lớp đã đăng ký. Có 'preferences' (prompt không đổi) thì bỏ qua Guardrail và model.
+    ---
+    tags:
+      - Scheduling
+    parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          type: object
+          required: [courses, pinned]
+          properties:""" + _COURSES_SCHEMA + """
+            pinned:
               type: array
+              description: Lớp đăng ký thành công; course = "tên @ sub_topic" khi môn có sub_topic
               items:
                 type: object
                 properties:
-                  schedule:
-                    type: array
-                  score:
-                    type: number
-      400:
-        description: Thiếu tham số queries hoặc prompt, hoặc request không phải JSON
-      502:
-        description: Lỗi kết nối tới server NSGA-II hoặc lỗi xử lý từ server
-    """
-    # Kiểm tra xem request có chứa JSON không
-    if not request.is_json:
-        return jsonify({"error": "Request must be JSON"}), 400
+                  course:
+                    type: string
+                  class_index:
+                    type: string
+              example:
+                - {course: "Cơ sở dữ liệu", class_index: "5"}
+            preferences:
+              type: object
+              description: parsed_prompt đã lưu (v2, hoặc v1 cũ); gửi khi prompt không đổi
+""" + _RESPONSES
 
-    data = request.get_json()
-
-    if 'queries' not in data:
-        return jsonify({"error": "Missing 'text' field in request"}), 400
-
-    queries = data['queries']
-    prompt = data['prompt']
-
-    print(f"\n=== /api/convert REQUEST ===")
-    print(f"Queries (môn học): {queries}")
-    print(f"Prompt (yêu cầu): {prompt}")
-    
-    result = model_instance.predict(prompt)
-    
-    print(f"\n=== PARSED RESULT ===")
-    print(f"Parsed JSON: {result['result']}")
-    print(f"========================\n")
-
-    # forward to server nsga2
-    # server_nsga2_url = 'http://20.106.16.223:8001/api/schedule'
-    server_nsga2_url = 'http://nsga-ii-service:8001/api/schedule'
-    try:
-        response_from_server_nsga2 = requests.post(
-            server_nsga2_url, 
-            json={'queries': queries, 'prompt': result["result"]}
-        )
-        if response_from_server_nsga2.status_code == 200:
-            try:
-                ans = response_from_server_nsga2.json()
-            except Exception as e:
-                print("Không parse được JSON từ server nsga2:", e)
-                return jsonify({"error": "Response từ server nsga2 không phải JSON"}), 502
-        else:
-            print("Server nsga2 trả về mã lỗi:", response_from_server_nsga2.status_code)
-            return jsonify({"error": f"Lỗi từ server nsga2: {response_from_server_nsga2.status_code}", 
-                            "details": response_from_server_nsga2.text}), 502
-    except Exception as ex:
-        print("Không gọi được server nsga2:", ex)
-        return jsonify({"error": "Không kết nối được tới server nsga2", "details": str(ex)}), 502
-
-    message = ans.get("message", "No message available")
-    schedules = ans.get("schedules", [])
-
-    return jsonify({
-        "message": message,
-        "prompt": prompt,
-        "parsed_prompt": result["result"],
-        "schedules": schedules
-    })
 
 @main_bp.route('/health', methods=['GET'])
 def health_check():
     """
-    Health check endpoint
+    Health check
     ---
     tags:
       - Health
     responses:
       200:
-        description: Trạng thái server và model
-        schema:
-          type: object
-          properties:
-            status:
-              type: string
-              example: "ok"
-            model_loaded:
-              type: boolean
-              description: Model đã được load hay chưa
+        description: "{status, model_loaded, model_id}"
     """
+    parser = current_app.pipeline.parser
     return jsonify({
         "status": "ok",
-        "model_loaded": model_instance.model is not None
+        "model_loaded": bool(parser and parser.loaded),
+        "model_id": parser.model_id if parser else None,
     })
-
-@main_bp.route('/', methods=['GET'])
-def home():
-    """
-    Trang chủ
-    ---
-    tags:
-      - Home
-    responses:
-      200:
-        description: Trang chủ của API
-    """
-    return render_template('index.html')
