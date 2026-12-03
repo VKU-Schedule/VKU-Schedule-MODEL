@@ -1,6 +1,5 @@
 # torch được cài riêng trong Dockerfile (bản CPU)
 flask
-flask-cors
 flasgger==0.9.7.1
 transformers==4.57.1
 sentencepiece

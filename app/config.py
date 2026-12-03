@@ -33,6 +33,12 @@ class Config:
     REVIEW_TIMEOUT = _float("REVIEW_TIMEOUT", 10.0)
     SCHEDULER_TIMEOUT = _float("SCHEDULER_TIMEOUT", 90.0)
 
+    # Tổng thời gian cho một request xếp lịch, nhỏ hơn timeout 180 s của API Gateway để FE nhận lỗi rõ ràng
+    # (503) thay vì 504. Bước sau chỉ được dùng phần thời gian còn lại.
+    REQUEST_BUDGET = _float("REQUEST_BUDGET", 170.0)
+    # Model chỉ chạy 1 câu một lúc: chờ lượt quá lâu thì trả 503 "đang bận"
+    MODEL_QUEUE_TIMEOUT = _float("MODEL_QUEUE_TIMEOUT", 60.0)
+
     # Cấu hình server
     HOST = os.environ.get("HOST", "0.0.0.0")
     PORT = _int("PORT", 5000)
