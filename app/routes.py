@@ -52,8 +52,10 @@ def _run(fn):
     try:
         return jsonify(fn()), 200
     except PipelineError as exc:
+        current_app.logger.info("%s %s -> %s %s", request.method, request.path, exc.status, exc.body.get("error"))
         return jsonify(exc.body), exc.status
     except SchedulerRejected as exc:
+        current_app.logger.warning("scheduler rejected the request: %s %s", exc.status, exc.body)
         return jsonify(exc.body), exc.status
     except UpstreamError as exc:
         current_app.logger.warning("upstream error: %s", exc)

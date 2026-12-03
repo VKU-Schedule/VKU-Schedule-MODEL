@@ -19,6 +19,10 @@ SYSTEM_PROMPT = (
 MAX_CHARS = 2000
 
 
+class ModelBusy(Exception):
+    """Đợi lượt dùng model quá thời gian cho phép (model chỉ chạy một câu một lúc)."""
+
+
 class ScheduleParser:
     def __init__(self, model_id, token=None, device=None, max_new_tokens=None, num_beams=None):
         self.model_id = model_id
@@ -65,7 +69,7 @@ class ScheduleParser:
             ids.add(im_end)
         return sorted(ids - {None})
 
-    def _generate(self, sentence):
+    def _generate(self, sentence, wait=None):
         import torch
 
         if self.causal:
@@ -77,17 +81,23 @@ class ScheduleParser:
             inputs = self.tokenizer(sentence, return_tensors="pt")
         inputs = {k: v.to(self.device) for k, v in inputs.items()}
         stop = self._stop_ids()
-        with self._lock, torch.inference_mode():
-            output = self.model.generate(
-                **inputs, max_new_tokens=self.max_new_tokens, do_sample=False, num_beams=self.num_beams,
-                use_cache=True, pad_token_id=self.tokenizer.pad_token_id, eos_token_id=stop)
+        if not self._lock.acquire(timeout=-1 if wait is None else max(0.0, wait)):
+            raise ModelBusy(f"model bận quá {wait:.0f} s")
+        try:
+            with torch.inference_mode():
+                output = self.model.generate(
+                    **inputs, max_new_tokens=self.max_new_tokens, do_sample=False, num_beams=self.num_beams,
+                    use_cache=True, pad_token_id=self.tokenizer.pad_token_id, eos_token_id=stop)
+        finally:
+            self._lock.release()
         ids = output[0, inputs["input_ids"].shape[1]:] if self.causal else output[0]
         ids = ids.tolist()
         text = self.tokenizer.decode(ids, skip_special_tokens=True, clean_up_tokenization_spaces=False).strip()
         return text, not (set(stop) & set(ids))
 
-    def parse(self, sentence):
-        """-> {ok, doc, steps, raw, seconds}; ValueError khi câu rỗng hoặc quá dài."""
+    def parse(self, sentence, wait=None):
+        """-> {ok, doc, steps, raw, seconds}; ValueError khi câu rỗng hoặc quá dài.
+        wait: số giây tối đa chờ lượt dùng model (None = chờ mãi); quá thì ModelBusy."""
         if not self.loaded:
             raise RuntimeError("model chưa được nạp")
         started = time.monotonic()
@@ -96,7 +106,7 @@ class ScheduleParser:
             raise ValueError("Câu yêu cầu đang trống")
         if len(sentence) > MAX_CHARS:
             raise ValueError(f"Câu yêu cầu dài quá {MAX_CHARS} ký tự")
-        raw, hit_limit = self._generate(sentence)
+        raw, hit_limit = self._generate(sentence, wait)
         doc, notes = repair(raw, sentence)
         steps = ["greedy" if self.num_beams == 1 else f"beam{self.num_beams}"]
         steps += (["hit_token_limit"] if hit_limit else []) + notes

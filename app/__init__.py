@@ -1,17 +1,18 @@
 from flask import Flask
-from flask_cors import CORS
 from flasgger import Swagger
 
 from app.clients import ServiceClients
 from app.config import Config
 from app.pipeline import SchedulingPipeline
+from app.request_id import configure_logging
 
 
 def create_app(parser=None, clients=None, config=Config):
     """parser: ScheduleParser đã nạp (None khi test hoặc trước khi nạp model)."""
     app = Flask(__name__)
     app.json.ensure_ascii = False
-    CORS(app)  # chạy trực tiếp khi dev; trong compose FE đi qua API Gateway
+    # Không bật CORS: FE gọi qua API Gateway, gateway lo CORS
+    configure_logging(app.logger)
 
     swagger_config = {
         "headers": [],
